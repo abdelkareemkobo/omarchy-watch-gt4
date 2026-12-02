@@ -2,6 +2,8 @@
 
 A Quickshell bar widget and a Linux companion service for the Huawei Watch GT 4. After setup, the watch connects directly to Linux over Bluetooth Classic. Read battery and activity, browse history, forward desktop notifications, and control Linux playback from the watch.
 
+![Watch GT 4 workout details and offline route preview with sample data](preview.png)
+
 ## Install
 
 Requires the Omarchy Quickshell shell, BlueZ, systemd, Python, and the `python-dbus`, `python-gobject`, and `python-cryptography` Arch packages. `wireplumber` provides `wpctl` for volume controls. Linux media controls use a compatible MPRIS player.
