@@ -37,6 +37,12 @@ PENDING_ACCOUNT = STATE_DIR / "account.pending"
 NOTIFY_RULE = ("type='method_call',interface='org.freedesktop.Notifications',"
                "member='Notify',path='/org/freedesktop/Notifications'")
 EXPECTED_ERRORS = (ProtocolError, OSError, KeyError, ValueError, InvalidTag, TypeError)
+BATTERY_INTERVAL = 15 * 60
+TOTALS_INTERVAL = 5 * 60
+FITNESS_INTERVAL = 30 * 60
+ACTIVITY_HISTORY_INTERVAL = 2 * 60 * 60
+RECONNECT_MIN = 15
+RECONNECT_MAX = 5 * 60
 
 
 def load_state():
@@ -110,11 +116,15 @@ class Companion(dbus.service.Object):
         self.notice_queue = deque(maxlen=50)
         self.notification_setting = None
         self.notification_retry_at = 0
-        self.last_attempt = 0
-        self.last_sync = 0
-        self.last_poll = 0
-        self.last_history = 0
-        self.last_activity_history = 0
+        self.reconnect_at = 0
+        self.reconnect_delay = RECONNECT_MIN
+        self.connection_attempts = 0
+        self.battery_observed = float("-inf")
+        self.battery_read_at = None
+        self.battery_source = None
+        self.last_sync = float("-inf")
+        self.last_history = float("-inf")
+        self.last_activity_history = float("-inf")
         self.activity_history_requested = False
         self.last_notice = ""
         self.last_broadcast = None
@@ -178,7 +188,11 @@ class Companion(dbus.service.Object):
                 self.device_path = path
                 self.phase, self.message = "pair", ""
                 self.readings = {}
-                self.last_activity_history = 0
+                self.battery_observed = float("-inf")
+                self.battery_read_at = self.battery_source = None
+                self.last_sync = self.last_history = self.last_activity_history = float("-inf")
+                self.reconnect_at = 0
+                self.reconnect_delay = RECONNECT_MIN
             self.address = str(properties["Address"])
             self.paired = bool(properties.get("Paired"))
             self.bluetooth_connected = bool(properties.get("Connected"))
@@ -191,6 +205,7 @@ class Companion(dbus.service.Object):
             self.phase = "discover"
         if not self.is_busy():
             now = time.monotonic()
+            battery_due = now - self.battery_observed >= BATTERY_INTERVAL
             if self.export_pending:
                 self.export_pending = False
                 self.submit(self.export_archive, self.saved["address"])
@@ -214,23 +229,25 @@ class Companion(dbus.service.Object):
                     self.submit(self.finish_setup, account)
             elif self.phase == "ready" and self.apply_notification_setting():
                 pass
-            elif self.phase == "ready" and now - self.last_history >= 300:
-                self.submit(self.sync_watch, True)
-            elif self.phase == "ready" and now - self.last_sync >= 60:
-                self.submit(self.sync_watch, False)
-            elif self.phase == "ready" and now - self.last_poll >= 10:
+            elif (self.phase == "ready" and not self.can_deliver_notice()
+                  and now - self.last_history >= FITNESS_INTERVAL):
+                self.submit(self.sync_watch, True, battery_due)
+            elif (self.phase == "ready" and not self.can_deliver_notice()
+                  and now - self.last_sync >= TOTALS_INTERVAL):
+                self.submit(self.sync_watch, False, battery_due)
+            elif self.phase == "ready" and not self.can_deliver_notice() and battery_due:
                 self.submit(self.poll_battery)
             elif (self.phase == "ready" and not self.can_deliver_notice()
-                  and (self.activity_history_requested or now - self.last_activity_history >= 900)):
+                  and (self.activity_history_requested or now - self.last_activity_history >= ACTIVITY_HISTORY_INTERVAL)):
                 self.activity_history_requested = False
                 self.last_activity_history = now
                 self.submit(self.sync_activity_history)
             elif (self.phase == "ready" and not self.can_deliver_notice()
                   and self.backfill_date != date.today() and now >= self.backfill_retry_at):
-                self.backfill_retry_at = now + 12
+                self.backfill_retry_at = now + 60
                 self.submit(self.backfill_fitness)
             elif (self.phase in ("pair", "offline") and self.paired and self.can_reconnect()
-                  and now - self.last_attempt > 12):
+                  and now >= self.reconnect_at):
                 self.connect_channel(False)
         self.publish()
         return True
@@ -245,7 +262,9 @@ class Companion(dbus.service.Object):
         if self.is_busy() or not self.paired or not self.device_path or not self.registered:
             return
         self.allow_bind = bind
-        self.last_attempt = time.monotonic()
+        self.reconnect_at = time.monotonic() + self.reconnect_delay
+        self.reconnect_delay = min(self.reconnect_delay * 2, RECONNECT_MAX)
+        self.connection_attempts += 1
         self.phase, self.message = "connecting", ""
         self.publish()
         device = self.system.get_object("org.bluez", self.device_path, introspect=False)
@@ -284,6 +303,7 @@ class Companion(dbus.service.Object):
 
     def authenticate(self, connection, bind):
         watch = Watch(connection)
+        watch.battery_event = lambda percent: self.observe_battery(watch, percent, "watch event")
         identity = self.saved["identity"].encode("ascii")
         token = bytes.fromhex(self.saved["token"]) if self.saved.get("token") else None
 
@@ -306,7 +326,7 @@ class Companion(dbus.service.Object):
             except (ProtocolError, TimeoutError):
                 # The activity and battery paths can still work through this session.
                 pass
-        return self.sync_watch(True)
+        self.poll_battery()
 
     def finish_setup(self, account):
         self.watch.finish_setup(account, self.device_name)
@@ -338,20 +358,35 @@ class Companion(dbus.service.Object):
         self.publish()
 
     def poll_battery(self):
-        if self.watch is None:
+        watch = self.watch
+        if watch is None:
             raise OSError("Watch companion channel is closed")
-        return {"battery": self.watch.battery()}
+        self.observe_battery(watch, watch.battery(), "query")
+
+    def observe_battery(self, watch, percent, source):
+        GLib.idle_add(self.update_battery, watch, percent, source, time.monotonic(), int(time.time()))
+
+    def update_battery(self, watch, percent, source, observed, wall_time):
+        if watch is self.watch and observed >= self.battery_observed:
+            self.battery_observed = observed
+            self.battery_read_at = wall_time
+            self.battery_source = source
+            self.readings["battery"] = percent
+            self.publish()
+        return False
 
     def poll_media(self):
-        if self.phase != "ready" or self.setup != "complete" or self.is_busy() or self.watch is None:
+        if self.phase != "ready" or self.is_busy() or self.watch is None:
             return True
         watch = self.watch
-        if self.media is None:
+        if watch.can_read():
+            self.submit(watch.read_events, quiet=True)
+        elif self.setup != "complete":
+            return True
+        elif self.media is None:
             self.media = WatchMedia(watch)
             watch.media_event = self.media.handle
             self.submit(self.start_media, self.media)
-        elif watch.can_read():
-            self.submit(watch.read_events, quiet=True)
         elif time.monotonic() >= self.next_media_refresh and (self.media.supported or self.media.opened):
             self.next_media_refresh = time.monotonic() + 2
             self.submit(self.media.refresh, quiet=True)
@@ -361,16 +396,20 @@ class Companion(dbus.service.Object):
         media.initialize()
         media.refresh()
 
-    def sync_watch(self, history):
-        result = self.poll_battery()
+    def sync_watch(self, history, refresh_battery=False):
+        result = {}
         watch = self.watch
         if watch is None:
             raise OSError("Watch companion channel is closed")
+        if refresh_battery:
+            self.poll_battery()
         device = self.saved["address"]
         totals = {}
         try:
             totals = watch.totals()
             result.update(totals)
+        except AuthenticationLost:
+            raise
         except (TimeoutError, ProtocolError):
             pass
         stamp = int(time.time())
@@ -382,6 +421,8 @@ class Companion(dbus.service.Object):
                     for field in ("heartRate", "oxygen"):
                         if field in readings:
                             result.update({field: readings[field], field + "Time": minute})
+            except AuthenticationLost:
+                raise
             except (TimeoutError, ProtocolError):
                 pass
         if totals or samples:
@@ -541,7 +582,6 @@ class Companion(dbus.service.Object):
                 self.setup_message = self.message
             if operation == "backfill_fitness":
                 self.backfill_retry_at = time.monotonic() + 180
-            self.last_sync = time.monotonic()
         else:
             result = result or {}
             if "archive" in result:
@@ -560,13 +600,13 @@ class Companion(dbus.service.Object):
                 self.notification_count += 1
             if self.channel is not None:
                 self.readings.update(result)
-                if operation in ("authenticate", "sync_watch", "poll_battery"):
-                    self.last_poll = time.monotonic()
-                if operation in ("authenticate", "sync_watch"):
-                    self.last_sync = self.last_poll
+                if operation == "authenticate":
+                    self.reconnect_delay = RECONNECT_MIN
                     self.phase = "ready"
-                if operation == "authenticate" or (operation == "sync_watch" and args[0]):
-                    self.last_history = self.last_poll
+                if operation == "sync_watch":
+                    self.last_sync = time.monotonic()
+                    if args[0]:
+                        self.last_history = self.last_sync
                 if operation == "change_notifications":
                     self.notification_setting = args[0]
                 if operation == "send_test":
@@ -702,6 +742,18 @@ class Companion(dbus.service.Object):
     def Status(self):
         return json.dumps(self.status())
 
+    @dbus.service.method(SERVICE, out_signature="s")
+    def Power(self):
+        watch = self.watch
+        commands = watch.sent_commands.copy() if watch is not None else {}
+        return json.dumps({
+            "phase": self.phase, "battery": self.readings.get("battery"),
+            "batteryReadAt": self.battery_read_at, "batterySource": self.battery_source,
+            "connectionAttempts": self.connection_attempts,
+            "sentCommands": {f"{service:02x}/{command:02x}": count
+                             for (service, command), count in sorted(commands.items())},
+        })
+
     @dbus.service.method(SERVICE)
     def Pair(self):
         if self.phase != "ready":
@@ -711,7 +763,7 @@ class Companion(dbus.service.Object):
     def Sync(self):
         if not self.is_busy() and self.phase == "ready":
             self.activity_history_requested = True
-            self.submit(self.sync_watch, True)
+            self.submit(self.sync_watch, True, True)
 
     @dbus.service.method(SERVICE)
     def Export(self):

@@ -1,8 +1,24 @@
 __pycache__/
 *.py[cod]
 *.sqlite3*
+*.sqlite*
+*.db
+*.db-*
 *.gpx
+*.csv
+*.zip
+*.zip.*
+*.xlsx
+*.7z
+*.rar
+*.hwt
+Health detail data/
+Motion path detail data/
+Sample sequence data/
+Sport per minute/
 companion.json
 account.pending
+salah.json
+face-themes.json
 strava.json
 strava.lock

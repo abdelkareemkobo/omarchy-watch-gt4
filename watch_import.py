@@ -2,14 +2,18 @@
 
 from collections import defaultdict
 from datetime import datetime
+from io import BufferedReader
 import json
 import math
+import os
 from pathlib import Path
 import zipfile
 
 
 MAX_MEMBER = 128 * 1024 * 1024
 MAX_TOTAL = 256 * 1024 * 1024
+MAX_ARCHIVE = 512 * 1024 * 1024
+MAX_ZIP_METADATA = 4 * 1024 * 1024
 HEALTH_FILES = ("health detail data", "motion path detail", "sample sequence data", "sport per minute")
 STAGES = {
     "PROFESSIONAL_SLEEP_SHALLOW": "light", "PROFESSIONAL_SLEEP_DEEP": "deep",
@@ -78,17 +82,41 @@ def array_objects(value):
         yield from objects(value)
 
 
+class ExportStream(BufferedReader):
+    limit_metadata = True
+
+    def read(self, size=-1):
+        if not self.limit_metadata:
+            return super().read(size)
+        # ZipFile loads the central directory in one read before it counts entries.
+        if size > MAX_ZIP_METADATA:
+            raise ValueError("Huawei ZIP directory exceeds the import size limit")
+        data = super().read(MAX_ZIP_METADATA + 1 if size < 0 else size)
+        if len(data) > MAX_ZIP_METADATA:
+            raise ValueError("Huawei ZIP directory exceeds the import size limit")
+        return data
+
+
 def documents(path):
-    if not zipfile.is_zipfile(path):
+    with ExportStream(path.open("rb", buffering=0)) as stream:
+        if os.fstat(stream.fileno()).st_size > MAX_ARCHIVE:
+            raise ValueError("Huawei export exceeds the 512 MiB archive limit")
+        if zipfile.is_zipfile(stream):
+            yield from zip_documents(stream)
+            return
         if path.suffix.lower() not in (".json", ".dat"):
             raise ValueError("Choose a Huawei Health ZIP or JSON export")
-        with path.open("rb") as stream:
-            data = stream.read(MAX_MEMBER + 1)
+        stream.limit_metadata = False
+        stream.seek(0)
+        data = stream.read(MAX_MEMBER + 1)
         if len(data) > MAX_MEMBER:
             raise ValueError("Huawei export file exceeds the import size limit")
         yield json.loads(data)
-        return
-    with zipfile.ZipFile(path) as archive:
+
+
+def zip_documents(stream):
+    with zipfile.ZipFile(stream) as archive:
+        stream.limit_metadata = False
         members = archive.infolist()
         if len(members) > 2000:
             raise ValueError("Huawei export contains too many files")

@@ -32,11 +32,13 @@ To update, run `omarchy plugin update kobo.watch-gt4` and `systemctl --user rest
 
 Turn on **Desktop notifications** in the panel to forward alerts. Up to 50 recent alerts wait in memory while the watch is disconnected and are sent after it reconnects. To control playback, swipe right from the watch face to **Assistant·TODAY** and use the music card.
 
+The battery indicator accepts Bluetooth updates from the watch and requests a reading after 15 minutes without one. Activity totals sync about every five minutes, and detailed health history syncs less often. **Sync now** requests fresh battery and health readings. For troubleshooting, run `python3 -B "${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/kobo.watch-gt4/watchctl.py" power`. It shows the last observed charge and counts of commands sent on the current Bluetooth session. Reading the counts does not send traffic to the watch. The counts describe companion activity and cannot measure the watch's energy consumption.
+
 The Watch GT 4 is the tested model. Health and GPS availability depend on the watch firmware, its recorded data, and its advertised protocol capabilities. Direct GPS downloads use the newer Huawei file-transfer service. Downloaded and imported tracks can be viewed and exported later while disconnected.
 
 ## Huawei Health history
 
-Choose a Huawei Health data export in **Trends**, or run the CLI below. The importer reads the Huawei Health detail, sample sequence, per-minute activity, and motion path JSON files from a ZIP or a selected JSON file. It can import supported workouts and route points, sleep stages, activity samples, heart rate, SpO₂, stress, skin temperature, and breathing fields from compatible exports. Existing watch readings take precedence when they overlap. Export formats outside those JSON records, including the separate SportsHealth Excel summary, are outside this import's coverage.
+Choose a Huawei Health data export in **Trends**, or run the CLI below. The importer reads the Huawei Health detail, sample sequence, per-minute activity, and motion path JSON files from a ZIP up to 512 MiB or a selected JSON file. It can import supported workouts and route points, sleep stages, activity samples, heart rate, SpO₂, stress, skin temperature, and breathing fields from compatible exports. Existing watch readings take precedence when they overlap. Export formats outside those JSON records, including the separate SportsHealth Excel summary, are outside this import's coverage.
 
 ```sh
 watchctl="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/kobo.watch-gt4/watchctl.py"
@@ -59,6 +61,8 @@ Use the integer `start` for a workout whose route is already loaded or imported.
 ## Data and permissions
 
 The service runs as your user. It uses BlueZ on the system bus, exposes its own session D-Bus interface, and reads MPRIS metadata and controls. With notification forwarding enabled, it monitors calls to the standard desktop notification service. Watch setup, the health database, and optional Strava credentials are stored under `${XDG_STATE_HOME:-~/.local/state}/kobo-watch-gt4`. CSV and GPX exports go to Downloads. The only optional network integration is the explicit Strava workflow. Huawei export import and route rendering run locally.
+
+Keep health archives, exports, and pairing state outside the checkout. Use example data for public screenshots and tests.
 
 ## Remove
 

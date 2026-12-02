@@ -105,7 +105,7 @@ def history_command(action, value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "watch", "pair", "sync", "test", "notifications-on",
+    parser.add_argument("action", choices=("status", "power", "watch", "pair", "sync", "test", "notifications-on",
                                            "notifications-off", "finish-setup", "export", "route", "route-gpx",
                                            "import-huawei", "strava-connect", "strava-upload", "strava-status"))
     parser.add_argument("value", nargs="?", help="Huawei export path or workout start (Unix seconds)")
@@ -142,6 +142,8 @@ def main():
             GLib.MainLoop().run()
         elif args.action == "status":
             print(proxy.Status(timeout=2))
+        elif args.action == "power":
+            print(proxy.Power(timeout=2))
         elif args.action.startswith("notifications-"):
             proxy.Notifications(dbus.Boolean(args.action.endswith("-on")), timeout=2)
         elif args.action in ("route", "route-gpx"):

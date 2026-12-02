@@ -5,6 +5,7 @@ See https://github.com/dzulfikar08/joyofit/blob/master/protocol/README.md.
 """
 
 import binascii
+from collections import Counter
 from datetime import datetime, time as clock_time, timedelta
 import hashlib
 import hmac
@@ -119,6 +120,7 @@ class Watch:
         self.buffer = bytearray()
         self.session_key = None
         self.counter = 0
+        self.sent_commands = Counter()
         self.slice_size = 1022
         self.battery_event = None
         self.media_event = None
@@ -138,11 +140,12 @@ class Watch:
         payload = bytes((service, command)) + message
         if len(payload) + 6 <= self.slice_size:
             self.connection.sendall(frame(b"\x00" + payload))
-            return
-        chunk_size = self.slice_size - 7
-        for index, offset in enumerate(range(0, len(payload), chunk_size)):
-            kind = 1 if index == 0 else 3 if offset + chunk_size >= len(payload) else 2
-            self.connection.sendall(frame(bytes((kind, index)) + payload[offset:offset + chunk_size]))
+        else:
+            chunk_size = self.slice_size - 7
+            for index, offset in enumerate(range(0, len(payload), chunk_size)):
+                kind = 1 if index == 0 else 3 if offset + chunk_size >= len(payload) else 2
+                self.connection.sendall(frame(bytes((kind, index)) + payload[offset:offset + chunk_size]))
+        self.sent_commands[service, command] += 1
 
     def read_frame(self, deadline):
         while time.monotonic() < deadline:
@@ -218,7 +221,11 @@ class Watch:
 
     def dispatch_event(self, service, command, response):
         if (service, command) == (1, 0x27) and self.battery_event:
-            self.battery_event(battery_percent(response))
+            try:
+                percent = battery_percent(response)
+            except ProtocolError:
+                return
+            self.battery_event(percent)
         elif service == 0x25 and self.session_key is not None and self.media_event:
             self.media_event(command, response)
 

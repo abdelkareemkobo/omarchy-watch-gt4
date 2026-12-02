@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 import zipfile
 
 from watch_history import WatchHistory
-from watch_import import parse_export
+from watch_import import documents, parse_export
 from watch_protocol import SLEEP_DICTIONARY, TEMPERATURE_DICTIONARY, Watch, frame, sleep_sessions, stress_samples, temperature_page, tlv, uint
 from watch_routes import GPX_NAMESPACE, decode_track, preview_track, save_gpx
 from watch_strava import save_private, upload
@@ -52,6 +52,37 @@ class WatchTest(unittest.TestCase):
             writer.sendall(frame(b"\x03\x01" + tlv((1, b"\x32"))))
             watch.read_events()
             self.assertEqual(seen, [50])
+
+    def test_invalid_battery_event_does_not_drop_following_updates(self):
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            watch = Watch(reader)
+            seen = []
+            watch.battery_event = seen.append
+            writer.sendall(frame(b"\x00\x01\x27" + tlv((1, b"\xff")))
+                           + frame(b"\x00\x01\x27" + tlv((1, b"\x32"))))
+            watch.read_events()
+            self.assertEqual(seen, [50])
+
+    def test_oversized_archive_is_rejected_before_zip_parsing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            export = Path(directory) / "export.zip"
+            export.write_bytes(b"PK\x03\x04")
+            with patch("watch_import.MAX_ARCHIVE", 3), patch("watch_import.zipfile.is_zipfile") as probe:
+                with self.assertRaisesRegex(ValueError, "archive limit"):
+                    list(documents(export))
+                probe.assert_not_called()
+
+    def test_oversized_zip_directory_is_rejected_before_reading_members(self):
+        with tempfile.TemporaryDirectory() as directory:
+            export = Path(directory) / "export.zip"
+            with zipfile.ZipFile(export, "w") as archive:
+                member = zipfile.ZipInfo("Health detail data/history.json")
+                member.comment = b"a" * 200
+                archive.writestr(member, "{}")
+            with patch("watch_import.MAX_ZIP_METADATA", 128):
+                with self.assertRaisesRegex(ValueError, "ZIP directory"):
+                    list(documents(export))
 
     def test_health_wire_parsers(self):
         stress = bytearray(48 + 66 * 2)
