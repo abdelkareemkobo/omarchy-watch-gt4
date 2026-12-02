@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "kobo.watch-gt4",
+  "name": "Watch GT 4",
+  "author": "kobo",
+  "version": "1.1.0",
+  "description": "Huawei Watch GT 4 direct Bluetooth activity, battery, and desktop notifications",
+  "kinds": ["bar-widget"],
+  "entryPoints": {"barWidget": "BarWidget.qml"},
+  "barWidget": {
+    "displayName": "Watch GT 4",
+    "description": "Huawei Watch GT 4 direct Bluetooth activity, battery, and desktop notifications",
+    "category": "System",
+    "defaultSection": "right",
+    "allowMultiple": false
+  }
+}

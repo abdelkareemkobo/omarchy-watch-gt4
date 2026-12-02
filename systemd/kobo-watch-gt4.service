@@ -1,0 +1,15 @@
+[Unit]
+Description=Huawei Watch GT 4 direct Bluetooth companion
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.kobo.WatchGT4
+ExecStart=/usr/bin/python3 -B %E/omarchy/plugins/kobo.watch-gt4/watchd.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target
